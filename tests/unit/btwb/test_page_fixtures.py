@@ -25,6 +25,7 @@ from strivee_btwb.btwb.classic import (
     _TURN_WEIGHTS,
     _values,
 )
+from strivee_btwb.btwb.common import _dismiss_announcements
 from strivee_btwb.btwb.readback import _STORED_BODY_JS
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "btwb"
@@ -142,3 +143,23 @@ def test_alternating_emom_holds_what_posting_fills_and_reads_back(page_of):
     assert _values(page, _TURN_REPS) == ["1", "1"]
     assert _values(page, _TURN_WEIGHTS) == ["70", "70"]
     assert _values(page, _TURN_WEIGHT_UNITS) == ["onerepmax", "onerepmax"]
+
+
+ANNOUNCEMENT_OVER_CALENDAR = """
+<input type="checkbox" id="plan_track_1">
+<div id="blog-articles" style="position:fixed;inset:0;background:#0008">
+  <button class="btn-close" onclick="this.parentElement.style.display='none'">x</button>
+  <h2>What's New?</h2>
+</div>
+"""
+
+
+def test_the_whats_new_modal_is_closed_when_it_blocks_a_click(browser):
+    """Real 11-29: the modal covered the calendar and the track checkbox click timed out."""
+    page = browser.new_page()
+    page.set_content(ANNOUNCEMENT_OVER_CALENDAR)
+    _dismiss_announcements(page)
+    page.locator("#plan_track_1").click(timeout=5_000)
+    assert page.locator("#plan_track_1").is_checked()
+    assert page.locator("#blog-articles").is_hidden()
+    page.close()

@@ -43,6 +43,21 @@ def _login(page: Page, email: str, password: str) -> None:
         raise AuthenticationError(
             "Login failed — still on signin page. Check BTWB_EMAIL / BTWB_PASSWORD in .env."
         )
+    _dismiss_announcements(page)
+
+
+_ANNOUNCEMENT = "#blog-articles"
+
+
+def _dismiss_announcements(page: Page) -> None:
+    """Close BTWB's "What's New?" modal whenever it covers what is clicked next.
+
+    BTWB opens it on the first page load after each blog post, over the calendar,
+    and every click times out behind its backdrop. It can open after any wait we
+    could make for it, so it is handled when it gets in the way, not looked for.
+    """
+    modal = page.locator(_ANNOUNCEMENT)
+    page.add_locator_handler(modal, lambda m: m.locator(".btn-close").click())
 
 
 _FIELD_COMMIT_MS = 500  # let the blur-driven units controller write the hidden input
