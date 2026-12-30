@@ -25,6 +25,7 @@ class FakeAdb:
         self.reachable: dict[str, str] = {}  # address -> state once connected
         self.phones: dict[str, str] = {}  # serial -> ro.serialno
         self.mdns = ""
+        self.server_blocked = False
         self.awake = True
         self.wakes = True
         self.showing = False
@@ -35,15 +36,21 @@ class FakeAdb:
         self.calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, self._answer(cmd, serial).encode(), b"")
 
-    def _answer(self, cmd: list[str], serial: str | None) -> str:  # noqa: PLR0911
+    def _answer(self, cmd: list[str], serial: str | None) -> str:  # noqa: PLR0911, PLR0912
         match cmd:
             case ["devices"]:
                 rows = [f"{s}\t{state}" for s, state in self.devices.items()]
                 return "\n".join(["List of devices attached", *rows, ""])
+            case ["kill-server"]:
+                self.server_blocked = False
             case ["connect", address]:
+                if self.server_blocked:
+                    return f"failed to connect to '{address}': No route to host"
                 if address not in self.reachable:
                     return f"failed to connect to '{address}': Connection refused"
                 self.devices[address] = self.reachable[address]
+                if self.reachable[address] == "unauthorized":
+                    return f"failed to authenticate to {address}"
                 return f"connected to {address}"
             case ["disconnect", address]:
                 self.devices.pop(address, None)
@@ -153,8 +160,14 @@ def test_a_phone_that_refuses_the_connection_is_reported(adb):
 
 def test_an_unauthorized_phone_is_not_used(adb):
     adb.reachable = {WIFI: "unauthorized"}
-    with pytest.raises(DeviceError):
+    with pytest.raises(DeviceError, match="has not accepted this computer"):
         connect_wifi()
+
+
+def test_an_adb_server_without_network_access_is_restarted(adb):
+    adb.server_blocked = True
+    adb.reachable = {WIFI: "device"}
+    assert connect_wifi() == WIFI
 
 
 def test_without_a_wifi_host_nothing_is_tried(adb, monkeypatch):

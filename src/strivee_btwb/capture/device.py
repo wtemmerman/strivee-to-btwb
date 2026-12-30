@@ -45,8 +45,14 @@ def _connect(address: str) -> bool:
     _output(["disconnect", address])
     logger.info("Connecting to %s…", address)
     answer = _output(["connect", address]).strip()
+    if "No route to host" in answer:
+        # macOS grants local network access to whatever started the adb server, so one
+        # left by another app can be blocked where a server of our own is not.
+        logger.info("adb has no access to the network — restarting its server")
+        _output(["kill-server"])
+        answer = _output(["connect", address]).strip()
     # `adb connect` exits 0 on failure; only the device list says whether it worked.
-    if "connected to" not in answer:
+    if "connected to" not in answer and "failed to authenticate" not in answer:
         logger.warning("adb connect: %s", answer or "no answer")
         return False
     state = _retry_until(
@@ -55,6 +61,11 @@ def _connect(address: str) -> bool:
         delay_s=1.0,
         what=f"{address} not ready",
     )
+    if state == "unauthorized":
+        raise DeviceError(
+            f"{address} has not accepted this computer — on the phone, tick 'Always allow' "
+            "and accept the debugging prompt, then run again"
+        )
     return state == "device"
 
 
