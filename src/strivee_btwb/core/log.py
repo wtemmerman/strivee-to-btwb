@@ -2,6 +2,11 @@
 
 import logging
 import sys
+from datetime import datetime
+from pathlib import Path
+
+_FORMAT = "%(asctime)s  %(levelname)-8s  [%(name)s]  %(message)s"
+_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _RESET = "\033[0m"
 _LEVEL_COLORS = {
@@ -35,8 +40,8 @@ def setup(debug: bool = False) -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(
         _ColorFormatter(
-            fmt="%(asctime)s  %(levelname)-8s  [%(name)s]  %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
+            fmt=_FORMAT,
+            datefmt=_DATE_FORMAT,
             use_color=sys.stdout.isatty(),
         )
     )
@@ -44,3 +49,14 @@ def setup(debug: bool = False) -> None:
     logging.root.addHandler(handler)
     for noisy in ("urllib3", "httpx", "playwright", "asyncio", "httpcore", "PIL"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def add_run_file(directory: Path) -> Path:
+    """Also write everything logged from here on to a dated file in *directory*."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"run_{datetime.now():%Y-%m-%d_%H%M%S}.log"
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(_FORMAT, _DATE_FORMAT))
+    logging.root.addHandler(handler)
+    logging.getLogger(__name__).info("Logging to %s", path)
+    return path

@@ -17,6 +17,7 @@ from strivee_btwb.cache import (
     save_formatted_day,
     save_text_capture,
 )
+from strivee_btwb.capture import DeviceError
 from strivee_btwb.core.models import (
     INTER,
     INTER_PLUS,
@@ -56,6 +57,11 @@ def _isolate_formatted_dir(tmp_path, monkeypatch):
     import strivee_btwb.core.config as cfg
 
     monkeypatch.setattr(cfg, "FORMATTED_DIR", tmp_path / "formatted_cache")
+
+
+@pytest.fixture(autouse=True)
+def _phone_ready(monkeypatch):
+    monkeypatch.setattr("strivee_btwb.pipeline.ready_device", lambda: "PHONE")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -397,6 +403,23 @@ def test_select_levels_refuses_to_guess_without_a_tty(monkeypatch):
     )
     with pytest.raises(LevelChoiceNeededError, match="--relevel"):
         select_levels(week)
+
+
+@pytest.mark.parametrize(
+    ("published", "wanted", "posted"),
+    [
+        ({"inter": "20 C2B"}, "inter", "20 C2B"),
+        ({"inter_plus": "20 PU"}, "inter", "20 PU"),  # no INTER: next harder level
+        ({"inter": "20 C2B"}, "inter_plus", "20 RMU"),  # never easier than asked
+        ({"inter": "20 C2B"}, "rx", "20 RMU"),
+    ],
+)
+def test_select_levels_takes_the_default_without_asking(monkeypatch, published, wanted, posted):
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=AssertionError("asked")))
+    week = _make_week(
+        _make_day(blocks=[ProgrammingBlock(name="WOD", content="20 RMU", **published)])
+    )
+    assert select_levels(week, wanted).days[0].blocks[0].content == posted
 
 
 def test_post_stops_before_btwb_when_a_level_choice_is_missing(monkeypatch, caplog):
@@ -770,7 +793,7 @@ def test_prepare_week_asks_levels_only_for_days_it_formats(monkeypatch):
     monkeypatch.setattr("strivee_btwb.pipeline.format_for_btwb", lambda block, **_: block)
     asked: list[list[str]] = []
 
-    def record(week):
+    def record(week, _default_level=None):
         asked.append([d.day_label for d in week.days])
         return week
 
@@ -873,6 +896,20 @@ def test_do_capture_exits_when_strivee_fails(monkeypatch, tmp_path):
     )
     with pytest.raises(SystemExit):
         do_capture(["Mon"], no_scrcpy=True)
+
+
+def test_do_capture_stops_before_strivee_when_the_phone_is_not_ready(monkeypatch, caplog):
+    monkeypatch.setattr(
+        "strivee_btwb.pipeline.ready_device",
+        MagicMock(side_effect=DeviceError("The phone is locked")),
+    )
+    launch = MagicMock()
+    monkeypatch.setattr("strivee_btwb.pipeline.launch_strivee", launch)
+    with pytest.raises(SystemExit) as exit_info:
+        do_capture(["Mon"], no_scrcpy=True)
+    assert exit_info.value.code == 1
+    launch.assert_not_called()
+    assert "The phone is locked" in caplog.text
 
 
 def test_do_capture_saves_nothing_off_the_program_page(monkeypatch, tmp_path):

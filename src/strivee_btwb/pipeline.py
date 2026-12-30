@@ -28,11 +28,13 @@ from .cache import (
     save_text_capture,
 )
 from .capture import (
+    DeviceError,
     capture_day_as_text,
     ensure_program_page,
     launch_scrcpy,
     launch_strivee,
     navigate_to_week,
+    ready_device,
     reset_device_size_cache,
     scroll_to_top,
 )
@@ -264,8 +266,16 @@ def _ask_level(block: ProgrammingBlock, day: DayProgramming) -> str:
         print(f"    Enter {choices}, or Enter for RX.")
 
 
-def select_levels(week: WeeklyProgramming) -> WeeklyProgramming:
+def _default_level_for(block: ProgrammingBlock, wanted: str) -> str:
+    """*wanted*, or the next harder level *block* publishes."""
+    harder_or_equal = list(LEVEL_LABELS)[: list(LEVEL_LABELS).index(wanted) + 1]
+    return next(lv for lv in reversed(harder_or_equal) if lv in block.available_levels())
+
+
+def select_levels(week: WeeklyProgramming, default_level: str | None = None) -> WeeklyProgramming:
     """Ask which difficulty level to post for every block offering more than one.
+
+    With *default_level* nothing is asked: every such block takes that level.
 
     Single-level blocks are used as published and never prompted for. The chosen
     prescription is moved into ``content`` so every later stage (formatting,
@@ -276,7 +286,7 @@ def select_levels(week: WeeklyProgramming) -> WeeklyProgramming:
         logger.info("No block offers a scaled level this week — posting as published.")
         return week
 
-    logger.info("%d block(s) offer more than one level — choose which to post:", multi)
+    logger.info("%d block(s) offer more than one level:", multi)
     days = []
     for day in week.days:
         blocks = []
@@ -284,13 +294,19 @@ def select_levels(week: WeeklyProgramming) -> WeeklyProgramming:
             if len(block.available_levels()) == 1:
                 blocks.append(block)
                 continue
-            level = _ask_level(block, day)
+            if default_level is None:
+                level = _ask_level(block, day)
+            else:
+                level = _default_level_for(block, default_level)
+                logger.info("%s '%s' — %s", day.day_label, block.name, LEVEL_LABELS[level])
             blocks.append(block.replace(content=_level_prescription(block, level), level=level))
         days.append(DayProgramming(date=day.date, day_label=day.day_label, blocks=blocks))
     return WeeklyProgramming(week_start=week.week_start, days=days)
 
 
-def prepare_week_for_btwb(days: list[str], ws: date, relevel: bool = False) -> WeeklyProgramming:
+def prepare_week_for_btwb(
+    days: list[str], ws: date, relevel: bool = False, default_level: str | None = None
+) -> WeeklyProgramming:
     """Load parsed days, clean them, and LLM-format them — reusing a fresh cache.
 
     Both ``preview`` and ``post`` need the cleaned+formatted week, so without a
@@ -319,7 +335,7 @@ def prepare_week_for_btwb(days: list[str], ws: date, relevel: bool = False) -> W
             to_format.append(day)
 
     if to_format:
-        selected = select_levels(WeeklyProgramming(week_start=ws, days=to_format))
+        selected = select_levels(WeeklyProgramming(week_start=ws, days=to_format), default_level)
         formatted = llm_format_week(selected)
         for day in formatted.days:
             save_formatted_day(day, ws, parsed_source_mtime_ns(ws, day.day_label))
@@ -387,9 +403,14 @@ def do_capture(
     days: list[str],
     no_scrcpy: bool,
     ws: date | None = None,
-) -> None:
-    serial = config.ANDROID_SERIAL
+) -> list[str]:
+    """Save each day's text from the phone; return the days that could not be read."""
     ws = ws or week_start()
+    try:
+        serial = ready_device()
+    except DeviceError as e:
+        logger.error("%s", e)
+        sys.exit(1)
     scrcpy_proc = None
     reset_device_size_cache()  # fresh session — don't reuse a prior run's screen size
 
@@ -420,25 +441,26 @@ def do_capture(
     navigate_to_week(ws, serial)
 
     logger.info("Capturing %d day(s) via UI text dump: %s", len(days), ", ".join(days))
-    saved = 0
+    failed: list[str] = []
 
     for day in days:
         try:
             text = capture_day_as_text(day, serial, config.MAX_SCROLLS)
             path = save_text_capture(text, label=day, ws=ws)
             logger.info("%s saved -> %s (%d chars)", day, path.name, len(text))
-            saved += 1
         except Exception as e:
             logger.error("%s: text capture failed — %s", day, e)
+            failed.append(day)
 
     if scrcpy_proc:
         scrcpy_proc.terminate()
 
-    if saved == 0:
+    if len(failed) == len(days):
         logger.error("No days captured successfully")
         sys.exit(1)
 
-    logger.info("Capture done (%d/%d days)", saved, len(days))
+    logger.info("Capture done (%d/%d days)", len(days) - len(failed), len(days))
+    return failed
 
 
 def _analyse_one_day(day_short: str, text: str, ws: date) -> DayProgramming:
@@ -497,7 +519,8 @@ def analyse_days(text_captures: dict[str, str], ws: date) -> dict[str, DayProgra
     return results
 
 
-def do_analyse(days: list[str], ws: date | None = None) -> None:
+def do_analyse(days: list[str], ws: date | None = None) -> list[str]:
+    """Parse the captured days into blocks; return the days whose analysis failed."""
     ws = ws or week_start()
 
     text_captures = load_text_captures(days, ws)
@@ -522,11 +545,11 @@ def do_analyse(days: list[str], ws: date | None = None) -> None:
     # Save + tally in input order so logs stay deterministic regardless of the
     # order workers finished in.
     saved = 0
-    errors = 0
+    failed: list[str] = []
     for day_short in text_captures:
         day_prog = results.get(day_short)
         if day_prog is None:
-            errors += 1
+            failed.append(day_short)
         elif day_prog.blocks:
             path = save_day(day_prog, ws)
             saved += 1
@@ -534,18 +557,21 @@ def do_analyse(days: list[str], ws: date | None = None) -> None:
         else:
             logger.warning("%s: no blocks found after fallback — skipping", day_short)
 
-    if errors and not saved:
+    if failed and not saved:
         # Every processed day errored: a systemic problem, not per-day noise.
         # Exit non-zero instead of printing a success line.
-        logger.error("All %d day(s) failed to parse — aborting", errors)
+        logger.error("All %d day(s) failed to parse — aborting", len(failed))
         sys.exit(1)
     logger.info("Analysis done (%d day(s) cached)", saved)
+    return failed
 
 
-def _prepared_week_or_exit(days: list[str], ws: date, relevel: bool = False) -> WeeklyProgramming:
+def _prepared_week_or_exit(
+    days: list[str], ws: date, relevel: bool = False, default_level: str | None = None
+) -> WeeklyProgramming:
     """The formatted week preview, post and verify work on — or exit before BTWB is touched."""
     try:
-        week = prepare_week_for_btwb(days, ws, relevel)
+        week = prepare_week_for_btwb(days, ws, relevel, default_level)
     except (LLMUnavailableError, LevelChoiceNeededError) as e:
         logger.error("%s", e)
         sys.exit(1)
@@ -555,16 +581,21 @@ def _prepared_week_or_exit(days: list[str], ws: date, relevel: bool = False) -> 
     return week
 
 
-def do_preview(days: list[str], ws: date | None = None, relevel: bool = False) -> list[str]:
+def do_preview(
+    days: list[str],
+    ws: date | None = None,
+    relevel: bool = False,
+    default_level: str | None = None,
+) -> list[str]:
     """Show the week as it will be posted; return the movement names BTWB has not confirmed."""
     ws = ws or week_start()
-    week = _prepared_week_or_exit(days, ws, relevel)
+    week = _prepared_week_or_exit(days, ws, relevel, default_level)
     log_summary(week)
     return log_preview(week)
 
 
-def _log_post_outcome(results: list[dict], ws: date) -> None:
-    """Report what posted, and name anything BTWB would not take."""
+def _log_post_outcome(results: list[dict], ws: date) -> list[str]:
+    """Report what posted, and name and return anything BTWB would not take."""
     posted = [r for r in results if not r.get("skipped")]
     skipped = [r for r in results if r.get("skipped")]
     logger.info("Done — %d block(s) posted successfully", len(posted))
@@ -580,6 +611,7 @@ def _log_post_outcome(results: list[dict], ws: date) -> None:
     # substitutes movements it does not recognise. Kept as a separate step rather
     # than run here, so it stays re-runnable after fixing a block by hand.
     logger.info("Check what BTWB actually stored: strivee-btwb verify --week %s", ws)
+    return [f"'{r['block']}' ({r['date']}) not posted" for r in skipped]
 
 
 def do_post(
@@ -588,11 +620,13 @@ def do_post(
     headless: bool,
     ws: date | None = None,
     relevel: bool = False,
-) -> None:
+    default_level: str | None = None,
+) -> list[str]:
+    """Post the week to BTWB; return the blocks it would not take."""
     ws = ws or week_start()
     # Reuses preview's formatted cache when fresh, so post does not re-run the
     # LLM and does not re-ask the level choices preview already collected.
-    week = _prepared_week_or_exit(days, ws, relevel)
+    week = _prepared_week_or_exit(days, ws, relevel, default_level)
     log_summary(week)
 
     if not config.BTWB_EMAIL or not config.BTWB_PASSWORD:
@@ -631,11 +665,13 @@ def do_post(
         logger.error("%s", e)
         sys.exit(1)
 
-    _log_post_outcome(results, ws)
+    return _log_post_outcome(results, ws)
 
 
-def do_verify(days: list[str], ws: date | None = None) -> None:
-    """Report where BTWB stored something other than what was posted.
+def do_verify(
+    days: list[str], ws: date | None = None, default_level: str | None = None
+) -> list[str]:
+    """Report, and return, where BTWB stored something other than what was posted.
 
     BTWB parses a posted workout with an AI that substitutes a movement it does
     not recognise rather than failing, so a block can land on the calendar
@@ -646,7 +682,7 @@ def do_verify(days: list[str], ws: date | None = None) -> None:
     if not config.BTWB_EMAIL or not config.BTWB_PASSWORD:
         logger.error("BTWB_EMAIL and BTWB_PASSWORD must be set in .env")
         sys.exit(1)
-    week = _prepared_week_or_exit(days, ws)
+    week = _prepared_week_or_exit(days, ws, default_level=default_level)
 
     dates = [d.date.isoformat() for d in week.days]
     logger.info("Reading back what BTWB stored for %d day(s)…", len(dates))
@@ -659,14 +695,15 @@ def do_verify(days: list[str], ws: date | None = None) -> None:
     logger.info("=" * 68)
     logger.info("  Posted-vs-stored check — week starting %s", ws)
     logger.info("=" * 68)
-    checked = missing = 0
+    checked = 0
+    missing: list[str] = []
     mismatches: list = []
     for day in week.days:
         by_title = {norm_title(t): body for t, body in stored[day.date.isoformat()].items()}
         for block in day.blocks:
             body = by_title.get(norm_title(block.name))
             if body is None:
-                missing += 1
+                missing.append(f"'{block.name}' ({day.day_label}) is not on BTWB")
                 logger.warning("  %s — '%s' is not on BTWB", day.day_label, block.name)
                 continue
             checked += 1
@@ -685,7 +722,10 @@ def do_verify(days: list[str], ws: date | None = None) -> None:
     else:
         logger.info("  All %d posted block(s) match what was sent.", checked)
     if missing:
-        logger.warning("  %d block(s) never reached BTWB — re-run post for those days.", missing)
+        logger.warning(
+            "  %d block(s) never reached BTWB — re-run post for those days.", len(missing)
+        )
+    return missing + [str(m) for m in mismatches]
 
 
 def _confirm_delete(events: list[dict]) -> bool:

@@ -245,3 +245,31 @@ def test_offline_replay_without_a_recorded_digest_fails_loud(tmp_path):
             chat_text("prompt", "qwen3:8b")
     finally:
         llm.use_response_cache(None)
+
+
+# ---------------------------------------------------------------------------
+# check_models
+# ---------------------------------------------------------------------------
+
+
+def test_check_models_passes_when_every_model_is_pulled(cached):
+    from strivee_btwb.core.llm import check_models
+
+    check_models(["qwen3:8b", "qwen3:8b"])
+
+
+def test_check_models_names_the_missing_model(cached):
+    from strivee_btwb.core.llm import check_models
+
+    with pytest.raises(LLMUnavailableError, match="ollama pull llama3"):
+        check_models(["qwen3:8b", "llama3"])
+
+
+def test_check_models_reports_ollama_down():
+    from strivee_btwb.core.llm import check_models
+
+    with (
+        patch("strivee_btwb.core.llm.ollama.list", side_effect=ConnectionError("refused")),
+        pytest.raises(LLMUnavailableError, match="unreachable"),
+    ):
+        check_models(["qwen3:8b"])
