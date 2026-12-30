@@ -1,10 +1,12 @@
 """Unit tests for CLI argument parsing."""
 
 import sys
+from datetime import date
 from unittest.mock import patch
 
 import pytest
 
+from strivee_btwb.capture import DeviceError
 from strivee_btwb.cli import _build_parser, main
 from strivee_btwb.pipeline import parse_days
 
@@ -183,6 +185,37 @@ def test_main_days_flag_passed_through(monkeypatch):
         _run_main(["capture", "--days", "Mon,Tue"])
         args = mock.call_args[0]
         assert args[0] == ["Mon", "Tue"]
+
+
+def test_main_run_dry_run_stops_after_preview():
+    with (
+        patch("strivee_btwb.cli.do_capture"),
+        patch("strivee_btwb.cli.do_analyse"),
+        patch("strivee_btwb.cli.do_preview", return_value=["Hang Pause Clean"]) as mp,
+        patch("strivee_btwb.cli.do_post") as mpost,
+    ):
+        _run_main(["run", "--yes", "--dry-run"])
+        mp.assert_called_once()
+        mpost.assert_not_called()
+
+
+def test_main_run_non_interactive_exits_with_the_outcome():
+    with (
+        patch("strivee_btwb.cli.run_unattended", return_value=1) as mock,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        _run_main(["run", "--non-interactive", "--week", "2027-01-06", "--dry-run"])
+    assert exit_info.value.code == 1
+    assert mock.call_args.args[1:] == (date(2027, 1, 4), True)
+
+
+def test_main_adb_wifi_reports_failure_with_its_exit_code():
+    with (
+        patch("strivee_btwb.cli.connect_wifi", side_effect=DeviceError("no phone")),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        _run_main(["adb-wifi"])
+    assert exit_info.value.code == 1
 
 
 # ── garmin ────────────────────────────────────────────────────────────────────

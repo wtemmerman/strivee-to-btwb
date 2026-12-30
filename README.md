@@ -655,7 +655,7 @@ burst answers 429 before anything else) while the mapping is free to re-run.
 | [uv](https://docs.astral.sh/uv/) | Package and environment manager |
 | [Ollama](https://ollama.com) | Local text model runtime |
 | ADB | `brew install android-platform-tools` |
-| USB debugging | Enabled on the Android device |
+| USB debugging | Enabled on the Android device — or ADB over Wi-Fi, see [Every Sunday, unattended](#every-sunday-unattended) |
 | scrcpy _(optional)_ | Visual mirror during capture — `brew install scrcpy` |
 | Garmin Connect account | Only for `garmin` — `garmin-login` stores tokens; no API key or approval needed |
 
@@ -697,6 +697,10 @@ BTWB_TRACK_ID=156552        # visible in BTWB calendar URL: ?t=<id>
 # Required when more than one device/emulator is connected (phone + emulator running at the same time).
 # Without it, adb refuses to run. Find the serial with: adb devices
 ANDROID_SERIAL=0B241FDD4003UN
+# ADB_WIFI_HOST=192.168.1.42       # phone's Wi-Fi address, tried when USB lists no phone
+# ADB_WIFI_PORT=5555               # 5555 after `adb tcpip 5555`, else the Wireless debugging port
+
+# DEFAULT_LEVEL=rx                 # level posted by `run --non-interactive`: rx, inter+ or inter
 
 # Garmin sync only — both optional, shown with their defaults
 # GARMIN_TOKENSTORE=~/.garminconnect   # where `garmin-login` writes its refresh tokens
@@ -785,6 +789,62 @@ It scans the week view, one load per week the dates span — the month view keep
 containers in the DOM without making them visible, so waiting for one timed out and
 delete reported nothing to delete however many workouts were planned.
 
+### Every Sunday, unattended
+
+A launchd agent runs the pipeline for the coming week every Sunday at 18:00 Montréal time, with
+the phone over Wi-Fi, and ends on a macOS notification: OK, or the step that failed and why.
+
+**1. Connect the phone over Wi-Fi** — phone and Mac on the same network. Reserve the phone's IP
+address in the router so `ADB_WIFI_HOST` stays right. Two ways to pair:
+
+| | Wireless debugging (Android 11+) | `adb tcpip` |
+|---|---|---|
+| Once | Developer options → Wireless debugging → *Pair device with pairing code*, then `adb pair <ip>:<pairing port>` and type the code | Plug in USB, run `adb tcpip 5555`, unplug |
+| Port | Random, and new each time the option is switched on. The pairing port is a different one again | Always 5555 |
+| Lost when | Wireless debugging is switched off, typically by a restart or by leaving the Wi-Fi. The pairing itself is kept: switch it back on | The phone restarts: plug in USB and redo it |
+| Security | Encrypted, paired computers only | Port open to the whole network; a new computer must still be accepted on the phone |
+
+Then set `ADB_WIFI_HOST` (and `ADB_WIFI_PORT` for wireless debugging) in `.env` and check with
+`make adb-wifi`. When the port in `.env` is stale, the live one is looked up over mDNS. A phone
+plugged in over USB is always used first.
+
+**2. Keep the phone readable at 18:00.** Capture reads the screen, so the phone must be unlocked.
+The run wakes a dark screen, but stops at a lock screen protected by a code and never tries to get
+past it. Either unlock the phone just before 18:00, or put it on a wall charger beforehand, unlocked,
+with Developer options → *Stay awake* on.
+
+**3. Keep the Mac available.** Asleep is fine, shut down or logged out is not. Have it wake two minutes
+early, lid open and on power:
+
+```bash
+sudo pmset repeat wakeorpoweron U 17:58:00   # U = Sunday, in the Mac's own time zone
+```
+
+`pmset` replaces any other repeating wake, and does not follow Montréal: from Paris, use `U 23:58:00`.
+A Mac woken later the same evening (before midnight in Montréal) catches up; after that the run is
+reported as missed instead of taking over the phone. The run itself keeps the Mac awake.
+
+**4. Try it, then schedule it.**
+
+```bash
+make schedule-test                             # one dry run now, under launchd; posts nothing
+uv run strivee-btwb schedule install --dry-run # every Sunday, up to preview: you review and post
+make schedule-install                          # every Sunday, posting to BTWB
+make schedule-uninstall
+```
+
+`schedule-test` matters even when `run` works in a terminal: macOS asks for *Local Network* access
+separately for background jobs (System Settings → Privacy & Security → Local Network).
+
+The same run by hand is `run --non-interactive --next-week`. It takes `DEFAULT_LEVEL` for every
+block offering several levels — or the next harder level that block publishes — and exits non-zero
+when a step fails or when something is left to fix: a day not captured, a block BTWB refused or
+altered. Every `run` writes a dated log to `logs/`.
+
+Nobody reads the preview of an unattended run, so whatever the parser gets wrong is posted. With
+`--dry-run`, fix the week if needed, then `strivee-btwb post --week <monday>`; the default level
+is already in the cache, `preview --relevel` asks again.
+
 ### Flags available on all commands
 
 ```bash
@@ -797,6 +857,9 @@ delete reported nothing to delete however many workouts were planned.
 
 ```bash
 capture --no-scrcpy       # skip launching the screen mirror
+run     --next-week       # the week after this one
+run     --dry-run         # stop after preview, posting nothing
+run     --non-interactive # ask nothing, notify the outcome (implies --yes --headless --no-scrcpy)
 preview --relevel         # re-ask the per-block level choice and reformat
 post    --relevel         # same, when posting without a fresh preview
 post    --yes             # skip interactive confirmation
@@ -874,7 +937,8 @@ src/strivee_btwb/
   core/           config, logging, data models, Ollama wrapper (llm.py),
                   confirmed BTWB movement names (btwb_names.py)
   prompts/        LLM prompt templates as .txt files
-  capture/        ADB UI accessibility text dump (adb.py)
+  capture/        ADB UI accessibility text dump (adb.py),
+                  finding the phone over USB or Wi-Fi, lock-screen check (device.py)
   garmin/         Garmin Connect — token auth, fetch, rate-limit backoff (client.py),
                   raw per-week activity cache (cache.py)
   vision/         Ollama text parsing — block extraction (parser.py)
@@ -893,6 +957,8 @@ src/strivee_btwb/
   cache.py        the on-disk caches between steps, each versioned
   audit.py        accessory audit — weekly per-muscle volume and the work that fills it
   garmin_sync.py  Garmin runs and rides → BTWB
+  unattended.py   the run with nobody at the keyboard — outcome, notification, exit code
+  schedule.py     the Sunday launchd agent and when a run is due
   cli.py          argparse wiring
   __main__.py     entry point
 
@@ -908,6 +974,8 @@ tests/
     test_pipeline   cache I/O, week processing
     test_audit_cache  set-cache invalidation, which level the audit counts
     test_garmin_sync  sync window, cache rule, dedupe against BTWB
+    test_unattended  step order, outcome, exit code
+    test_schedule    due time across time zones, launchd agent
     test_cli        argument parsing
   benchmark/        accuracy + timing harness (run via `make benchmark`)
   fixtures/
@@ -922,6 +990,7 @@ tests/
 | `parsed/<week>/` | Text-parsed JSON cache |
 | `formatted/<week>/` | Cleaned + LLM-formatted block cache, including the chosen level per block (lets `post` reuse `preview`'s output and answers) |
 | `parsed/<week>/sets_*.json` | Per-day set extraction for `audit`, keyed on a hash of the block text it was read from |
+| `logs/` | One dated log per `run`, and which Sunday was last handled |
 | `garmin/<week>/` | Raw Garmin activities as fetched, laps included for runs |
 | `tests/benchmark/baselines/`, `tests/benchmark/results/` | Benchmark snapshots + timing CSVs |
 | `tests/benchmark/llm_cache/` | Benchmark-only model answers, keyed on model digest + prompt + options |

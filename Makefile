@@ -1,4 +1,4 @@
-.PHONY: install dev-install test test-cov test-watch benchmark-baseline benchmark lint format typecheck check start help setup-python
+.PHONY: adb-wifi schedule-install schedule-uninstall schedule-test install dev-install test test-cov test-watch benchmark-baseline benchmark lint format typecheck check start help setup-python
 
 help:
 	@echo "Available Commands"
@@ -7,6 +7,12 @@ help:
 	@echo "  make setup-python   - Ensure correct Python version is installed via uv"
 	@echo "  make install        - Install production dependencies with uv"
 	@echo "  make dev-install    - Install development and production dependencies with uv"
+	@echo ""
+	@echo "Weekly run:"
+	@echo "  make adb-wifi           - Connect the phone over Wi-Fi (ADB_WIFI_HOST in .env)"
+	@echo "  make schedule-test      - One dry run now, under launchd"
+	@echo "  make schedule-install   - Run every Sunday 18:00 Montreal time (posts to BTWB)"
+	@echo "  make schedule-uninstall - Remove the weekly run"
 	@echo ""
 	@echo "Development:"
 	@echo "  make start          - Start the service locally"
@@ -34,6 +40,18 @@ install: setup-python
 
 dev-install: setup-python
 	uv sync --extra dev
+
+adb-wifi:
+	uv run strivee-btwb adb-wifi
+
+schedule-test:
+	uv run strivee-btwb schedule test
+
+schedule-install:
+	uv run strivee-btwb schedule install
+
+schedule-uninstall:
+	uv run strivee-btwb schedule uninstall
 
 start:
 	uv run strivee-btwb

@@ -35,6 +35,9 @@ captures/
 parsed/
 formatted/
 
+# Run logs
+/logs/
+
 # Benchmark artifacts (generated locally from saved captures; model/machine-specific)
 tests/benchmark/baselines/
 tests/benchmark/results/

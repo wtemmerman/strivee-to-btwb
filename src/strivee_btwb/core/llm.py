@@ -127,6 +127,13 @@ def _pulled_digest(model: str) -> str:
     raise LLMUnavailableError(f"Model '{model}' is not pulled ('ollama pull {model}').")
 
 
+def check_models(models: list[str]) -> None:
+    """Raise :class:`LLMUnavailableError` unless Ollama answers and has every model."""
+    for model in dict.fromkeys(models):
+        _pulled_digest(model)
+        logger.info("Ollama is up and has %s", model)
+
+
 def _cache_path(directory: Path, kwargs: dict) -> Path:
     # keep_alive changes how long the model stays loaded, never what it answers.
     keyed = {k: v for k, v in kwargs.items() if k != "keep_alive"}

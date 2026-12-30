@@ -1,10 +1,14 @@
 """Command-line interface: argument parsing and subcommand dispatch."""
 
 import argparse
+import logging
+import sys
 from datetime import date
 
+from . import schedule
 from .audit import do_audit
-from .core import log
+from .capture import DeviceError, connect_wifi
+from .core import config, log
 from .garmin_sync import GARMIN_DEFAULT_DAYS_BACK, do_garmin, do_garmin_login
 from .pipeline import (
     do_analyse,
@@ -16,6 +20,9 @@ from .pipeline import (
     parse_days,
     week_start,
 )
+from .unattended import run_unattended
+
+logger = logging.getLogger(__name__)
 
 _DAYS_HELP = "Comma-separated days to process (default: Mon-Sat)"
 _WEEK_HELP = "Week to process as YYYY-MM-DD (any day in the week); defaults to current week"
@@ -88,6 +95,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     sub.required = True
+
+    sub.add_parser("adb-wifi", help="Connect the phone over Wi-Fi (ADB_WIFI_HOST in .env)")
 
     p = sub.add_parser("capture", help="Step 1 — capture phone screen via ADB")
     p.add_argument("--days", metavar="Mon,Tue,...", help=_DAYS_HELP)
@@ -169,15 +178,46 @@ def _build_parser() -> argparse.ArgumentParser:
 
     _add_garmin_commands(sub)
 
+    _add_run_commands(sub)
+
+    return parser
+
+
+def _add_run_commands(sub: argparse._SubParsersAction) -> None:
+    """Register the full pipeline and its weekly schedule."""
     p = sub.add_parser("run", help="Run the week: capture → analyse → preview → post → verify")
     p.add_argument("--days", metavar="Mon,Tue,...", help=_DAYS_HELP)
-    p.add_argument("--week", metavar="YYYY-MM-DD", help=_WEEK_HELP)
+    week = p.add_mutually_exclusive_group()
+    week.add_argument("--week", metavar="YYYY-MM-DD", help=_WEEK_HELP)
+    week.add_argument("--next-week", action="store_true", help="Process the week after this one")
+    p.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Ask nothing: DEFAULT_LEVEL for every multi-level block, --yes, --headless and"
+        " --no-scrcpy; notify the outcome and exit non-zero if anything needs a look",
+    )
+    p.add_argument("--dry-run", action="store_true", help="Stop after preview, posting nothing")
     p.add_argument("--yes", "-y", action="store_true", help="Skip confirmation before posting")
     p.add_argument("--headless", action="store_true", help="Run browser without a visible window")
     p.add_argument("--no-scrcpy", action="store_true", help="Skip launching scrcpy")
     p.add_argument("--relevel", action="store_true", help=_RELEVEL_HELP)
 
-    return parser
+    p = sub.add_parser(
+        "schedule", help="Run every Sunday 18:00 (Montréal) through launchd — macOS only"
+    )
+    p.add_argument(
+        "action",
+        choices=("install", "uninstall", "test"),
+        help="test: one dry run now, in the environment launchd gives it",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="install: stop each week after preview, leaving the posting to you",
+    )
+
+    p = sub.add_parser("scheduled", help="What launchd calls hourly: runs only when due")
+    p.add_argument("--dry-run", action="store_true", help="Stop after preview, posting nothing")
 
 
 def _confirm_unconfirmed(names: list[str]) -> bool:
@@ -190,14 +230,58 @@ def _confirm_unconfirmed(names: list[str]) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def main() -> None:
+def _run(args: argparse.Namespace, days: list[str], ws: date | None) -> None:
+    log.add_run_file(config.LOGS_DIR)
+    if args.next_week:
+        ws = schedule.upcoming_week(schedule.local_now())
+    if args.non_interactive:
+        sys.exit(run_unattended(days, ws or week_start(), args.dry_run))
+
+    do_capture(days, args.no_scrcpy, ws)
+    do_analyse(days, ws)
+    # preview collects the level choices; post reuses them from the formatted cache.
+    unconfirmed = do_preview(days, ws, args.relevel)
+    if args.dry_run:
+        logger.info("Dry run — nothing posted")
+        return
+    if unconfirmed and not _confirm_unconfirmed(unconfirmed):
+        return
+    do_post(days, args.yes, args.headless, ws)
+    # BTWB can store something other than what was posted; the week ends on the check.
+    do_verify(days, ws)
+
+
+def _adb_wifi() -> None:
+    try:
+        logger.info("Connected to %s", connect_wifi())
+    except DeviceError as e:
+        logger.error("%s", e)
+        sys.exit(1)
+
+
+def _schedule(args: argparse.Namespace) -> None:
+    if args.action == "install":
+        schedule.install(schedule.local_now(), args.dry_run)
+    elif args.action == "uninstall":
+        schedule.uninstall()
+    else:
+        schedule.start_test()
+
+
+def main() -> None:  # noqa: PLR0912 — one branch per subcommand
     args = _build_parser().parse_args()
     log.setup(debug=args.debug)
 
     days = parse_days(getattr(args, "days", None))
     ws = _parse_week(getattr(args, "week", None))
 
-    if args.command == "capture":
+    if args.command == "adb-wifi":
+        _adb_wifi()
+    elif args.command == "schedule":
+        _schedule(args)
+    elif args.command == "scheduled":
+        sys.exit(schedule.run_if_due(schedule.local_now(), args.dry_run))
+    elif args.command == "capture":
         do_capture(days, getattr(args, "no_scrcpy", False), ws)
     elif args.command == "analyse":
         do_analyse(days, ws)
@@ -250,13 +334,4 @@ def main() -> None:
             frozenset(args.only) if getattr(args, "only", None) else None,
         )
     elif args.command == "run":
-        relevel = getattr(args, "relevel", False)
-        do_capture(days, getattr(args, "no_scrcpy", False), ws)
-        do_analyse(days, ws)
-        # preview collects the level choices; post reuses them from the formatted cache.
-        unconfirmed = do_preview(days, ws, relevel)
-        if unconfirmed and not _confirm_unconfirmed(unconfirmed):
-            return
-        do_post(days, getattr(args, "yes", False), getattr(args, "headless", False), ws)
-        # BTWB can store something other than what was posted; the week ends on the check.
-        do_verify(days, ws)
+        _run(args, days, ws)

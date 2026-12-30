@@ -10,6 +10,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .models import LEVEL_LABELS
+
 load_dotenv()
 
 # ── Models ────────────────────────────────────────────────────────────────────
@@ -66,6 +68,12 @@ entry instead."""
 ANDROID_SERIAL: str | None = os.getenv("ANDROID_SERIAL") or None
 """ADB device serial — leave empty to auto-select the only connected device."""
 
+ADB_WIFI_HOST: str = os.getenv("ADB_WIFI_HOST", "")
+"""The phone's Wi-Fi IP address, tried when adb lists no phone — leave empty for USB only."""
+
+ADB_WIFI_PORT: int = int(os.getenv("ADB_WIFI_PORT", "5555"))
+"""5555 after `adb tcpip 5555`; otherwise the port shown on the Wireless debugging screen."""
+
 MAX_SCROLLS: int = int(os.getenv("MAX_SCROLLS", "10"))
 """Maximum scrolls per day; capture stops earlier when content ends."""
 
@@ -76,6 +84,15 @@ DAY_TAB_Y: int = int(os.getenv("DAY_TAB_Y", "0"))
 """Pixel Y-coordinate of the Strivee day-tab strip used for week/day navigation taps.
 Set to 0 to fall back to a screen-fraction estimate (int(h * 0.21)).
 Tune once per device — 500 works well on a 1080x2400 screen."""
+
+# ── Unattended runs ───────────────────────────────────────────────────────────
+
+_default_level_raw = os.getenv("DEFAULT_LEVEL", "rx")
+DEFAULT_LEVEL: str = _default_level_raw.strip().lower().replace("+", "_plus")
+"""Level posted by `run --non-interactive`: rx, inter+ or inter. A block that does not
+publish it gets the next harder level it does publish."""
+if DEFAULT_LEVEL not in LEVEL_LABELS:
+    raise ValueError(f"DEFAULT_LEVEL={_default_level_raw!r} — expected rx, inter+ or inter")
 
 # ── Block filtering ───────────────────────────────────────────────────────────
 
@@ -98,6 +115,9 @@ CAPTURES_DIR: Path = Path(os.getenv("CAPTURES_DIR", "captures"))
 
 PARSED_DIR: Path = Path(os.getenv("PARSED_DIR", "parsed"))
 """Root directory for vision-parsed JSON cache (one sub-folder per week)."""
+
+LOGS_DIR: Path = Path(os.getenv("LOGS_DIR", "logs"))
+"""Root directory for the dated log each `run` writes."""
 
 GARMIN_DIR: Path = Path(os.getenv("GARMIN_DIR", "garmin"))
 """Root directory for the raw Garmin activity cache (one sub-folder per week)."""
